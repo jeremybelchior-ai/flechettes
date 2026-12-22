@@ -174,7 +174,7 @@ function wires(c,P,col){c.strokeStyle=col;c.lineWidth=1.5;for(const r of[6.35,15
   c.beginPath();for(let i=0;i<20;i++){c.moveTo(...P(...polar(15.9,i*18+9)));c.lineTo(...P(...polar(170,i*18+9)))}c.stroke()}
 
 /* ---------- Sources d'image : caméra ou simulation ---------- */
-let src=null,calib=false,camView=true,pts=null,H=null,Hi=null,dirty=true,stream=null,timer=0;
+let src=null,calib=false,camView=true,pts=null,H=null,Hi=null,Hv=null,Hvi=null,hand=false,dirty=true,stream=null,timer=0;
 function makeSim(yaw=38,pitch=14,roll=0,dist=560){
   const w=960,h=720,el=document.createElement('canvas');el.width=w;el.height=h;const c=el.getContext('2d',{willReadFrequently:true});
   // caméra décalée de 38° sur le côté et 14° dessous
@@ -211,10 +211,11 @@ function startCal(){
   clearInterval(timer);calib=true;camView=true;const k=store.get('f501.cal');
   pts=src.kind=='cam'&&k&&k.w==src.w&&k.h==src.h?k.pts:REF.map(([x,y])=>[src.w/2+x/170*Math.min(src.w,src.h)*.36,src.h/2+y/170*Math.min(src.w,src.h)*.36]);
   setH();ui();seek()}
-function setH(){H=homography(pts);Hi=H&&inv(H);dirty=true}
+function setH(){H=Hv=homography(pts);Hi=Hvi=H&&inv(H);dirty=true}
 function endCal(){
   if(!H)return msg('Repères impossibles : replace-les.');
-  clearInterval(auto);calib=false;if(src.kind=='cam')store.set('f501.cal',{w:src.w,h:src.h,pts});initDet();timer=setInterval(tick,100);ui()}
+  if(!hand&&src.good){const f=calOnce(src.el,src.w,src.h,src.good);if(f?.v>=.85&&f.pts.every((p,i)=>Math.hypot(p[0]-pts[i][0],p[1]-pts[i][1])<Math.max(src.w,src.h)*.06)){pts=f.pts;setH()}} // l'appareil a pu bouger depuis la recherche
+  clearInterval(auto);calib=false;if(src.kind=='cam')store.set('f501.cal',{w:src.w,h:src.h,pts});initDet();const loop=()=>{const t=performance.now();try{tick()}finally{if(src&&!calib)timer=setTimeout(loop,Math.max(40,100-(performance.now()-t)))}};clearTimeout(timer);timer=setTimeout(loop,50);ui()}
 
 /* ---------- Calage automatique : anneau rouge/vert -> ellipse -> centre -> rotation -> affinage ---------- */
 const m3=(A,B)=>A.map((_,i)=>{const r=i/3|0,c=i%3;return A[r*3]*B[c]+A[r*3+1]*B[c+3]+A[r*3+2]*B[c+6]});
@@ -291,33 +292,73 @@ function roll(H,w,h){ // inclinaison du 20 par rapport à la verticale, appareil
 const spin=(M,d)=>{const c=Math.cos(d*RAD),s=Math.sin(d*RAD);return m3(M,[c,-s,0,s,c,0,0,0,1])};
 let auto=0;
 function seek(){ // cherche sur plusieurs images tant que l'utilisateur n'a pas pris la main
-  clearInterval(auto);let n=0,top=null;msg('Recherche de la cible…');
+  clearInterval(auto);hand=false;let n=0,top=null;msg('Recherche de la cible…');
   const go=()=>{if(!calib||!src)return clearInterval(auto);if(drag)return;if(src.kind=='cam'&&(src.el.readyState<2||document.hidden))return;
-    if(src.kind=='sim')src.draw();let f=calOnce(src.el,src.w,src.h,TRY[n++%9]);if(f&&(!top||f.v>top.v))top=f;f=top?.v>=.92||n%9==0&&top?.v>=.85?top:null;
-    if(f){clearInterval(auto);pts=f.pts;setH();msg('Cible trouvée. Vérifie que la pastille 20 est sur le 20 (sinon « Tourner »), puis valide, cible vide.')}
+    if(src.kind=='sim')src.draw();let f=calOnce(src.el,src.w,src.h,TRY[n++%9]);if(f&&(!top||f.v>top.v)){top=f;top.t=TRY[(n-1)%9]}f=top?.v>=.92||n%9==0&&top?.v>=.85?top:null;
+    if(f){clearInterval(auto);pts=f.pts;src.good=f.t;setH();msg('Cible trouvée. Vérifie que la pastille 20 est sur le 20 (sinon « Tourner »), puis valide, cible vide.')}
     else if(n>8)msg('Cible pas encore trouvée. Cadre-la en entier, bien éclairée, ou place les 4 repères à la main.');
     if(n>40)clearInterval(auto)};
   auto=setInterval(go,350);setTimeout(go,60)}
 
 /* ---------- Détection : comparaison avec la dernière image stable ---------- */
 const D={};
-function bounds(r){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(let i=0;i<72;i++){const[x,y]=mul(H,...polar(r,i*5));a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y)}
+function bounds(r,H=Hv){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(let i=0;i<72;i++){const[x,y]=mul(H,...polar(r,i*5));a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y)}
   a=Math.max(0,a);b=Math.max(0,b);c=Math.min(src.w,c);d=Math.min(src.h,d);return{x:a,y:b,w:Math.max(8,c-a),h:Math.max(8,d-b)}}
 function initDet(){
-  const R=bounds(300),k=Math.min(1.5,760/Math.max(R.w,R.h)),w=Math.round(R.w*k),h=Math.round(R.h*k),c=document.createElement('canvas');c.width=w;c.height=h;
-  const mask=new Uint8Array(w*h);let area=0;for(let y=0;y<h;y++)for(let x=0;x<w;x++){const q=mul(Hi,x/k+R.x,y/k+R.y);const e=Math.hypot(...q);if(e<310)mask[y*w+x]=1;if(e<230)area++}
-  Object.assign(D,{R,k,w,h,ctx:c.getContext('2d',{willReadFrequently:true}),mask,area,at:normalShift(H,src.w,src.h),ref:null,empty:null,prev:null,still:0,n:0,lastE:0,block:0,age:0})}
-function grab(){if(src.kind=='sim')src.draw();const{R,w,h,ctx}=D;ctx.drawImage(src.el,R.x,R.y,R.w,R.h,0,0,w,h);return ctx.getImageData(0,0,w,h).data}
-function diff(a,b){ // a référence, b image ; gain d'exposition compensé, ombres douces ignorées
+  const R=bounds(300),k=Math.min(1.5,700/Math.max(R.w,R.h)),w=Math.round(R.w*k),h=Math.round(R.h*k),c=document.createElement('canvas');c.width=w;c.height=h;
+  const mask=new Uint8Array(w*h);let area=0;for(let y=0;y<h;y++)for(let x=0;x<w;x++){const q=mul(Hi,x/k+R.x,y/k+R.y),e=Math.hypot(...q);if(e<310)mask[y*w+x]=1;if(e<230){area++;mask[y*w+x]=2}}
+  const s=Math.max(w,h)/2,o=mul(H,0,0);
+  Object.assign(D,{R,k,w,h,s,ctx:c.getContext('2d',{willReadFrequently:true}),mask,area,at:normalShift(H,src.w,src.h),ref:null,empty:null,prev:null,still:0,n:0,lastE:0,block:0,age:0,shaky:0,lost:0,last:[],o0:o,
+    A:[s,0,w/2+R.x*k,0,s,h/2+R.y*k,0,0,1],off:[R.x*k,R.y*k],N:[1/s,0,-w/2/s,0,1/s,-h/2/s,0,0,1]});
+  D.tpl=template(gray(grab()))}
+function grab(){if(src.kind=='sim')src.draw();const{k,w,h,ctx,off}=D;ctx.clearRect(0,0,w,h);ctx.drawImage(src.el,off[0]/k,off[1]/k,w/k,h/k,0,0,w,h);return ctx.getImageData(0,0,w,h).data}
+
+/* Suivi de la cible : chaque image est recalée sur celle du calage (Lucas-Kanade robuste, du grossier au fin),
+   ce qui absorbe les vibrations, un support mou ou un téléphone tenu à la main. */
+function gray(p){const{w,h}=D,out=[];let W=w>>1,h2=h>>1,g=new Float32Array(W*h2);
+  for(let y=0;y<h2;y++)for(let x=0;x<W;x++){let s=0;for(const i of[(2*y*w+2*x)*4,(2*y*w+2*x+1)*4,((2*y+1)*w+2*x)*4,((2*y+1)*w+2*x+1)*4])s+=p[i]*.3+p[i+1]*.55+p[i+2]*.15;g[y*W+x]=s/4}
+  out.push({g,W,H:h2,L:2});for(const L of[4,8]){const a=out[out.length-1],W=a.W>>1,H=a.H>>1,g=new Float32Array(W*H);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=2*y*a.W+2*x;g[y*W+x]=(a.g[i]+a.g[i+1]+a.g[i+a.W]+a.g[i+a.W+1])/4}out.push({g,W,H,L})}
+  return out}
+function template(P){return P.map(({g,W,H,L})=>{const c=[];for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const X=Math.round((x+.5)*L-.5),Y=Math.round((y+.5)*L-.5);if(D.mask[Y*D.w+X]!=2)continue;
+    const i=y*W+x,gx=(g[i+1]-g[i-1])/2,gy=(g[i+W]-g[i-W])/2,m=Math.hypot(gx,gy);if(m>6)c.push([(x+.5)*L-.5,(y+.5)*L-.5,gx,gy,g[i]])}
+    const n=Math.max(1,c.length/2200),q=[];for(let i=0;i<c.length;i+=n){const[x,y,gx,gy,v]=c[i|0],u=(x-D.w/2)/D.s,z=(y-D.h/2)/D.s,a=gx*D.s/L,b=gy*D.s/L,e=a*u+b*z;q.push([u,z,v,[a*u,a*z,a,b*u,b*z,b,-e*u,-e*z]])}return q})}
+function track(P){
+  let A=D.A,q=0;
+  for(const[l,its,n]of[[2,8,6],[1,7,8],[0,6,8]]){const{g,W,H,L}=P[l],Tp=D.tpl[l];if(Tp.length<60)continue;
+    for(let it=0;it<its;it++){const v=[],ra=[];
+      for(const t of Tp){const z=mul(A,t[0],t[1]),x=(z[0]-D.off[0]+.5)/L-.5,y=(z[1]-D.off[1]+.5)/L-.5,X=Math.floor(x),Y=Math.floor(y);
+        if(X<0||Y<0||X>=W-1||Y>=H-1){v.push(-1);continue}const a=x-X,b=y-Y,i=Y*W+X,c=(g[i]*(1-a)+g[i+1]*a)*(1-b)+(g[i+W]*(1-a)+g[i+W+1]*a)*b;v.push(c);if(t[2]>30)ra.push(c/t[2])}
+      if(ra.length<40)return 0;ra.sort((a,b)=>a-b);const gn=Math.max(.2,ra[ra.length>>1]),e=v.map((c,i)=>c<0?null:c/gn-Tp[i][2]),ab=e.filter(x=>x!=null).map(Math.abs).sort((a,b)=>a-b),sg=Math.max(5,ab[ab.length>>1]*3.5);
+      const M=Array.from({length:n},()=>Array(n+1).fill(0));let ok=0;
+      for(let i=0;i<e.length;i++){const r=e[i];if(r==null)continue;const u=Math.abs(r)/sg;if(Math.abs(r)<25)ok++;if(u>=1)continue;const wt=(1-u*u)**2,J=Tp[i][3];for(let a=0;a<n;a++){const c=wt*J[a];for(let b=a;b<n;b++)M[a][b]+=c*J[b];M[a][n]+=c*r}}
+      for(let a=0;a<n;a++){for(let b=0;b<a;b++)M[a][b]=M[b][a];M[a][a]*=1.0001}
+      q=ok/e.length;const p=solve(M);if(!p)return 0;while(p.length<8)p.push(0);
+      A=m3(A,inv([1+p[0],p[1],p[2],p[3],1+p[4],p[5],p[6],p[7],1]));A=A.map(v=>v/A[8]);
+      if(Math.max(...p.map(Math.abs))*D.s<.03)break}}
+  if(q>.55)D.A=A;return q}
+const setView=()=>{ // position actuelle de la cible dans l'image, pour l'affichage et le toucher
+  const{A,N,k,R}=D;Hv=m3([1/k,0,0,0,1/k,0,0,0,1],m3(m3(A,N),m3([k,0,-R.x*k,0,k,-R.y*k,0,0,1],H)));Hvi=inv(Hv);const o=mul(Hv,0,0);D.off=[Math.round((R.x+o[0]-D.o0[0])*k),Math.round((R.y+o[1]-D.o0[1])*k)]};
+function relock(){ // appareil franchement déplacé : on retrouve la cible par ses couleurs
+  const f=calOnce(src.el,src.w,src.h,D.lost%4==0&&src.good||TRY[D.lost%9]);if(!f||f.v<.85)return false;
+  const{k,R,N}=D,G2=homography(f.pts);if(!G2)return false;D.A=m3(m3([k,0,0,0,k,0,0,0,1],m3(G2,Hi)),m3([1/k,0,R.x,0,1/k,R.y,0,0,1],inv(N)));D.A=D.A.map(v=>v/D.A[8]);setView();return true}
+function warp(p,off){const{w,h,mask}=D,A=m3(D.A,D.N),o=new Uint8ClampedArray(w*h*4);
+  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){if(!mask[i])continue;const z=A[6]*x+A[7]*y+A[8],X=(A[0]*x+A[1]*y+A[2])/z-off[0],Y=(A[3]*x+A[4]*y+A[5])/z-off[1],a=Math.floor(X),b=Math.floor(Y);if(a<0||b<0||a>=w-1||b>=h-1)continue;
+    const j=(b*w+a)*4,W=w*4;if(!p[j+3]||!p[j+W+7])continue;const u=X-a,v=Y-b,c0=(1-u)*(1-v),c1=u*(1-v),c2=(1-u)*v,c3=u*v,t=i*4;
+    o[t]=p[j]*c0+p[j+4]*c1+p[j+W]*c2+p[j+W+4]*c3;o[t+1]=p[j+1]*c0+p[j+5]*c1+p[j+W+1]*c2+p[j+W+5]*c3;o[t+2]=p[j+2]*c0+p[j+6]*c1+p[j+W+2]*c2+p[j+W+6]*c3;o[t+3]=255}
+  return o}
+function mean(L){const n=L.length,o=new Uint8ClampedArray(L[0].length);for(let i=0;i<o.length;i+=4){let ok=1,a=0,b=0,c=0;for(const f of L){if(!f[i+3]){ok=0;break}a+=f[i];b+=f[i+1];c+=f[i+2]}if(ok){o[i]=a/n;o[i+1]=b/n;o[i+2]=c/n;o[i+3]=255}}return o}
+function diff(a,b){ // a référence, b image ; exposition compensée, bruit mesuré, petits décalages et ombres douces ignorés
   const{w,h,mask}=D,N=w*h,g=[1,1,1];
-  for(let c=0;c<3;c++){const s=[];for(let i=0;i<N;i+=151)if(mask[i]&&a[i*4+c]>25)s.push(b[i*4+c]/a[i*4+c]);if(s.length>30){s.sort((x,y)=>x-y);g[c]=Math.min(2,Math.max(.5,s[s.length>>1]))}}
-  const d=new Uint8Array(N),m=new Uint8Array(N);
-  for(let i=0,j=0;i<N;i++,j+=4){if(!mask[i])continue;
-    const r=a[j]*g[0],q=a[j+1]*g[1],p=a[j+2]*g[2],x=Math.max(Math.abs(r-b[j]),Math.abs(q-b[j+1]),Math.abs(p-b[j+2]));
-    if(x>T*.5&&Math.min(r,q,p)>45){const u=b[j]/r,v=b[j+1]/q,z=b[j+2]/p,hi=Math.max(u,v,z),lo=Math.min(u,v,z);if(hi<.97&&lo>.6&&hi-lo<.05)continue}
-    d[i]=Math.min(255,x)}
-  let count=0;for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;if(d[i]<=T)continue;let c=0;for(let v=-w;v<=w;v+=w)c+=(d[i+v-1]>T)+(d[i+v]>T)+(d[i+v+1]>T);if(c>3){m[i]=1;count++}}
-  return{d,m,count}}
+  for(let c=0;c<3;c++){const s=[];for(let i=0;i<N;i+=151)if(mask[i]&&a[i*4+3]&&b[i*4+3]&&a[i*4+c]>25)s.push(b[i*4+c]/a[i*4+c]);if(s.length>30){s.sort((x,y)=>x-y);g[c]=Math.min(2,Math.max(.5,s[s.length>>1]))}}
+  const ns=[];for(let i=0;i<N;i+=97)if(mask[i]&&a[i*4+3]&&b[i*4+3]){const j=i*4;ns.push(Math.max(Math.abs(a[j]*g[0]-b[j]),Math.abs(a[j+1]*g[1]-b[j+1]),Math.abs(a[j+2]*g[2]-b[j+2])))}
+  ns.sort((x,y)=>x-y);const th=Math.min(70,Math.max(T,4.5*(ns[ns.length>>1]||0))),d=new Uint8Array(N),m=new Uint8Array(N),raw=new Uint8Array(N),med=ns[ns.length>>1]||0;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x,j=i*4;if(!mask[i]||!a[j+3]||!b[j+3])continue;
+    const r=a[j]*g[0],q=a[j+1]*g[1],p=a[j+2]*g[2];let e=Math.max(Math.abs(r-b[j]),Math.abs(q-b[j+1]),Math.abs(p-b[j+2]));raw[i]=Math.min(255,e);if(e<=th*.5)continue;
+    if(Math.min(r,q,p)>45){const u=b[j]/r,v=b[j+1]/q,z=b[j+2]/p,hi=Math.max(u,v,z),lo=Math.min(u,v,z);if(hi<.97&&lo>.6&&hi-lo<.05)continue}
+    let far=0;for(let c=0;c<3;c++){let lo=255,hi=0;for(let v=-w;v<=w;v+=w)for(let u=-1;u<=1;u++){const t=a[(i+v+u)*4+c];if(t<lo)lo=t;if(t>hi)hi=t}const z=b[j+c];far=Math.max(far,lo*g[c]-z,z-hi*g[c])}
+    d[i]=Math.min(255,far)}
+  let count=0;for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;if(d[i]<=th)continue;let c=0;for(let v=-w;v<=w;v+=w)c+=(d[i+v-1]>th)+(d[i+v]>th)+(d[i+v+1]>th);if(c>3){m[i]=1;count++}}
+  return{d,m,count,th,raw,med}}
 function blobs(m){ // composantes connexes, en franchissant de petits trous
   const{w,h}=D,seen=new Uint8Array(w*h),out=[],st=[];
   for(let s=0;s<m.length;s++){if(!m[s]||seen[s])continue;const px=[];seen[s]=1;st.push(s);
@@ -325,7 +366,7 @@ function blobs(m){ // composantes connexes, en franchissant de petits trous
     if(px.length>8)out.push(px)}
   return out.sort((a,b)=>b.length-a.length)}
 function axis(px){const w=D.w;let x=0,y=0,a=0,b=0,c=0;for(const i of px){x+=i%w;y+=i/w|0}x/=px.length;y/=px.length;
-  for(const i of px){const u=i%w-x,v=(i/w|0)-y;a+=u*u;b+=u*v;c+=v*v}const t=.5*Math.atan2(2*b,a-c);return{x,y,ux:Math.cos(t),uy:Math.sin(t)}}
+  for(const i of px){const u=i%w-x,v=(i/w|0)-y;a+=u*u;b+=u*v;c+=v*v}const t=.5*Math.atan2(2*b,a-c),q=Math.hypot(a-c,2*b);return{x,y,l:Math.sqrt((a+c+q)/(a+c-q+1)),ux:Math.cos(t),uy:Math.sin(t)}}
 function tip(df){
   const{w,h,k,R}=D,bs=blobs(df.m);if(!bs.length)return null;let px=bs[0],A=axis(px);
   const span=()=>{let lo=1e9,hi=-1e9;for(const i of px){const t=(i%w-A.x)*A.ux+((i/w|0)-A.y)*A.uy;lo=Math.min(lo,t);hi=Math.max(hi,t)}return[lo,hi]};
@@ -334,33 +375,41 @@ function tip(df){
   // ailette, fût et pointe peuvent être séparés (noir sur noir) : on les regroupe dans la direction attendue d'une fléchette
   let[gx,gy]=shift(),gl=Math.hypot(gx,gy);const C=[A.x,A.y];
   for(const b of bs.slice(1)){if(b.length<12)continue;const o=axis(b),dx=o.x-C[0],dy=o.y-C[1],n=Math.hypot(dx,dy),c=Math.abs(dx*gx+dy*gy)/(n*gl||1);
-    if(gl<25?n<60:n<gl*1.7&&(c>.8||n<14))px=px.concat(b)}
+    const long=o.l>2.2&&Math.abs(-dx*o.uy+dy*o.ux)<16&&n<120*Math.sqrt(D.area/Math.PI)/230; // morceau allongé qui pointe vers l'ailette : fléchette inclinée
+    if(long||(gl<25?n<60:n<gl*1.7&&(c>.8||n<14)))px=px.concat(b)}
   A=axis(px);[lo,hi]=span();[gx,gy]=shift();gl=Math.hypot(gx,gy);
   // la pointe est du côté opposé à ce qui dépasse vers la caméra, et du côté le plus fin
   let e=[0,0],n=[0,0];for(const i of px){const u=i%w-A.x,v=(i/w|0)-A.y,t=(u*A.ux+v*A.uy-lo)/(hi-lo+1),p=-u*A.uy+v*A.ux,s=t<.35?0:t>.65?1:-1;if(s>=0){e[s]+=p*p;n[s]++}}
-  const wd=[0,1].map(s=>Math.sqrt(e[s]/(n[s]||1))),vote=(gx*A.ux+gy*A.uy)/(gl||1)*Math.min(1.5,gl/40)+(wd[1]-wd[0])/(wd[0]+wd[1]+.1);
+  const wd=[0,1].map(s=>Math.sqrt(e[s]/(n[s]||1))),vote=(gx*A.ux+gy*A.uy)/(gl||1)*Math.min(1,gl/60)+1.8*(wd[1]-wd[0])/(wd[0]+wd[1]+.1);
   if(vote<0){A.ux*=-1;A.uy*=-1;[lo,hi]=span()} // désormais t croît de la pointe vers l'ailette
   const len=hi-lo+1,B={};for(const i of px){const u=i%w-A.x,v=(i/w|0)-A.y,t=Math.round((u*A.ux+v*A.uy-lo)/2),p=-u*A.uy+v*A.ux,b=B[t]??=[0,0];b[0]+=p;b[1]++}
   let S=0,St=0,Sp=0,Stt=0,Stp=0;for(const key in B){const t=key*2;if(t>len*.6)continue;const[c,m]=B[key],W=1/(4+m),p=c/m;S+=W;St+=W*t;Sp+=W*p;Stt+=W*t*t;Stp+=W*t*p}
   const de=S*Stt-St*St,sl=Math.abs(de)>1e-6?(S*Stp-St*Sp)/de:0,b0=S?(Sp-sl*St)/S:0;
   const pos=t=>{const p=b0+sl*t,z=t+lo;return[A.x+z*A.ux-p*A.uy,A.y+z*A.uy+p*A.ux]};
-  let t0=0,gap=0;for(let t=-1;t>-26&&gap<3;t--){const[x,y]=pos(t).map(Math.round);let mx=0;for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++){const X=x+u,Y=y+v;if(X>=0&&Y>=0&&X<w&&Y<h)mx=Math.max(mx,df.d[Y*w+X])}if(mx>T*.6){t0=t;gap=0}else gap++}
+  // la pointe d'acier est fine et pâle : on la suit comme une crête, plus contrastée que ses deux côtés
+  const at=(B,t,o)=>{const[x,y]=pos(t),X=Math.round(x-o*A.uy),Y=Math.round(y+o*A.ux);return X>=0&&Y>=0&&X<w&&Y<h?B[Y*w+X]:0},need=Math.max(9,df.med*3);
+  let t0=0,gap=0;for(let t=-1;t>-32&&gap<4;t--){let mx=0,c=0;for(let o=-2;o<=2;o++){mx=Math.max(mx,at(df.d,t,o));c=Math.max(c,(at(df.raw,t,o)+at(df.raw,t-1,o))/2)}
+    const side=Math.max((at(df.raw,t,-6)+at(df.raw,t,-5))/2,(at(df.raw,t,5)+at(df.raw,t,6))/2);if(mx>df.th*.6||c-side>need){t0=t;gap=0}else gap++}
   const[x,y]=pos(t0),z=mul(Hi,x/k+R.x,y/k+R.y);return{x:z[0],y:z[1],px:px.length,sure:len>22}}
-function setEmpty(){D.ref=D.empty=grab();D.n=0;D.lastE=0;D.block=0;D.still=0}
+function setEmpty(){D.empty=null;D.n=0;D.lastE=0;D.block=0;D.still=0;D.last=[]}
 function tick(){
   if(!src||calib||!H)return;if(src.kind=='cam'&&(src.el.readyState<2||document.hidden))return;
   if(src.kind=='cam'&&(src.el.videoWidth!=src.w||src.el.videoHeight!=src.h)){src.w=src.el.videoWidth;src.h=src.el.videoHeight;startCal();return msg('L’image a pivoté : recale la cible.')}
-  const f=grab(),lo=D.area*.002,hi=D.area*.075;if(camView)dirty=true;
-  if(!D.empty){D.empty=D.ref=D.prev=f;return msg('Prêt. À toi de lancer.')}
-  D.still=diff(D.prev,f).count<D.area*.0008?D.still+1:0;D.prev=f;
-  if(D.still<4)return;D.still=0;
-  const r=diff(D.ref,f);
-  if(r.count<lo){D.block=0;if(!D.n&&++D.age>4){D.empty=D.ref=f;D.age=0}return status()}
-  const e=diff(D.empty,f).count;
-  if(D.n&&e<lo){D.ref=D.empty=f;D.n=0;D.lastE=0;D.block=0;const s=derive();if(s.over<0&&G.cur.length){next();msg('Fléchettes retirées, au suivant.')}return}
-  if(r.count>hi){if(++D.block>8)msg('La vue a changé. Dégage la cible, ou appuie sur « Recaler » si l’appareil a bougé.');else msg('Quelque chose masque la cible…');return}
-  if(D.n&&e<D.lastE*.85){D.ref=f;D.lastE=e;return} // une fléchette a été retirée ou est tombée
-  const t=tip(r);D.ref=f;D.lastE=e;if(!t)return;
+  if(camView)dirty=true;const raw=grab(),off=D.off;
+  if(track(gray(raw))<.55){D.still=0;D.last=[];if(++D.lost>6){msg('Cible perdue de vue ou masquée. Je la cherche…');if(relock())D.lost=3}return}
+  D.lost=0;const f=warp(raw,off),lo=D.area*.001,hi=D.area*.11;setView();
+  const mv=D.prev?diff(D.prev,f).count:1e9;D.prev=f;
+  if(mv<D.area*.0015){D.still++;D.last.push(f);if(D.last.length>4)D.last.shift();D.shaky=0}else{D.still=0;D.last=[];if(++D.shaky>30)msg('Ça bouge devant la cible, ou l’image est trop instable. Cale l’appareil et améliore l’éclairage.')}
+  if(D.still<4)return;D.still=0;const a=mean(D.last);
+  if(!D.empty){D.empty=D.ref=a;return status()}
+  const r=diff(D.ref,a);
+  if(r.count<lo){D.block=0;if(!D.n&&r.count<lo*.3&&++D.age>4){D.empty=D.ref=a;D.age=0}return status()}
+  const e=diff(D.empty,a).count;
+  if(D.n&&e<Math.max(lo*1.5,D.lastE*.12)){D.ref=D.empty=a;D.n=0;D.lastE=0;D.block=0;const s=derive();if(s.over<0&&G.cur.length){next();msg('Fléchettes retirées, au suivant.')}return}
+  if(r.count>hi){if(++D.block>8)msg('La vue a changé. Dégage la cible, ou appuie sur « Recaler ».');else msg('Quelque chose masque la cible…');return}
+  if(D.n&&e<D.lastE*.85){D.ref=a;D.lastE=e;return} // une fléchette a été retirée ou est tombée
+  const big=blobs(r.m)[0];if(!big||big.length<lo*.6)return status(); // poussières de bruit
+  const t=tip(r);D.ref=a;D.lastE=e;if(!t)return;
   const s=derive();if(s.cur.done){if(D.n)return;if(s.cur.win||s.over>=0)return;next()}
   D.n++;const d=scoreAt(t.x,t.y);d.q=d.q||!t.sure;sel=-1;add(d);msg(`Fléchette ${G.cur.length} : ${name(d)}`)}
 function status(){const s=derive();msg(s.over>=0?'Partie terminée.':s.cur.done&&D.n?'Retire les fléchettes pour passer au suivant.':`${G.names[s.p]} : ${G.cur.length?`fléchette ${G.cur.length+1}`:'prêt à lancer'}`)}
@@ -369,13 +418,13 @@ function msg(t){const m=$('msg');if(m.textContent!=t)m.textContent=t;m.hidden=!t
 /* ---------- Affichage et doigt ---------- */
 const cv=$('cv'),cx=cv.getContext('2d');let V=null,drag=null;
 function layout(){ // rectangle affiché : la source entière au calage, la cible seule ensuite
-  const w=cv.width,h=cv.height,cam=src&&(camView||calib)&&H;
+  const w=cv.width,h=cv.height,cam=src&&(camView||calib)&&Hv;
   if(!cam)return{cam:false,k:Math.min(w,h)/440,ox:w/2,oy:h/2};
   const R=calib?{x:0,y:0,w:src.w,h:src.h}:bounds(235),k=Math.min(w/R.w,h/R.h);return{cam:true,R,k,ox:(w-R.w*k)/2-R.x*k,oy:(h-R.h*k)/2-R.y*k}}
-const toMM=(X,Y)=>{const x=(X-V.ox)/V.k,y=(Y-V.oy)/V.k;return V.cam?mul(Hi,x,y):[x,y]};
+const toMM=(X,Y)=>{const x=(X-V.ox)/V.k,y=(Y-V.oy)/V.k;return V.cam?mul(Hvi,x,y):[x,y]};
 function draw(){
   requestAnimationFrame(draw);if(src?.kind=='cam'&&(calib||camView))dirty=true;if(!dirty||!cv.width)return;dirty=false;
-  V=layout();const w=cv.width,h=cv.height,P=(x,y)=>{const q=V.cam?mul(H,x,y):[x,y];return[q[0]*V.k+V.ox,q[1]*V.k+V.oy]},dpr=w/cv.clientWidth;
+  V=layout();const w=cv.width,h=cv.height,P=(x,y)=>{const q=V.cam?mul(Hv,x,y):[x,y];return[q[0]*V.k+V.ox,q[1]*V.k+V.oy]},dpr=w/cv.clientWidth;
   cx.fillStyle='#0d0a08';cx.fillRect(0,0,w,h);
   if(V.cam){if(src.kind=='sim')src.draw();cx.drawImage(src.el,V.ox,V.oy,src.w*V.k,src.h*V.k);wires(cx,P,calib?'#fff':'#ffffff55')}else board(cx,P,dpr);
   if(calib){const[X,Y]=P(...polar(135,0));cx.fillStyle='#fff';cx.beginPath();cx.arc(X,Y,14*dpr,0,7);cx.fill();cx.fillStyle='#17130f';cx.font=`700 ${16*dpr}px Barlow,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText('20',X,Y+dpr)}
@@ -392,7 +441,7 @@ cv.onpointerdown=e=>{if(!V)return;const[x,y]=at(e);if(calib)clearInterval(auto);
   if(calib){let b=0,m=1e9;pts.forEach((p,i)=>{const d=Math.hypot(p[0]*V.k+V.ox-x,p[1]*V.k+V.oy-y);if(d<m){m=d;b=i}});drag={i:b,dx:pts[b][0]*V.k+V.ox-x,dy:pts[b][1]*V.k+V.oy-y,x:pts[b][0]*V.k+V.ox,y:pts[b][1]*V.k+V.oy}}
   else{const s=derive();if(s.over>=0||(s.cur.done&&sel<0))return;drag={x,y}}dirty=true};
 cv.onpointermove=e=>{if(!drag)return;const[x,y]=at(e);
-  if(calib&&drag.i!=null){drag.x=x+drag.dx;drag.y=y+drag.dy;pts[drag.i]=[(drag.x-V.ox)/V.k,(drag.y-V.oy)/V.k];setH()}else{drag.x=x;drag.y=y}dirty=true};
+  if(calib&&drag.i!=null){drag.x=x+drag.dx;drag.y=y+drag.dy;pts[drag.i]=[(drag.x-V.ox)/V.k,(drag.y-V.oy)/V.k];hand=true;setH()}else{drag.x=x;drag.y=y}dirty=true};
 cv.onpointerup=()=>{const d=drag;drag=null;dirty=true;if(d&&!calib&&d.i==null)add({...scoreAt(...toMM(d.x,d.y)),q:false})};
 cv.onpointercancel=()=>{drag=null;dirty=true};
 const ro=new ResizeObserver(()=>{const k=Math.min(2,devicePixelRatio||1);cv.width=Math.round(cv.clientWidth*k);cv.height=Math.round(cv.clientHeight*k);dirty=true});ro.observe($('stage'));
