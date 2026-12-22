@@ -35,7 +35,7 @@ h1{font:700 24px/1 "Barlow Condensed",Impact,sans-serif;margin:0;flex:1}
 #darts .doubt{border:2px dashed var(--ink)}#darts .sel{background:var(--ink);color:var(--bg)}
 #tot{min-width:58px;text-align:center;font:700 34px/52px "Barlow Condensed",Impact,sans-serif}
 #hint{min-height:22px;font-size:15px;color:var(--soft)}#hint b{color:var(--ink)}
-.row{display:flex;gap:8px}.row>button{flex:1;padding:0 8px;line-height:1.15}
+.row{display:flex;gap:8px}.row>button{flex:1 1 auto;padding:0 8px;line-height:1.15}
 @media(min-width:760px) and (orientation:landscape){
 main{grid-template:"head head" auto "stage score" minmax(0,1fr) "stage side" auto/minmax(0,1.25fr) minmax(320px,1fr);min-height:440px}
 #score{grid-auto-flow:row;grid-auto-columns:auto;grid-auto-rows:minmax(100px,1fr);overflow:auto}
@@ -51,7 +51,7 @@ main{grid-template:"head head" auto "stage score" minmax(0,1fr) "stage side" aut
 <div class="row" id="camrow"><button id="cam">Activer la caméra</button><button id="demo">Simulation</button></div>
 <div class="row" id="live" hidden><button id="view">Voir la cible</button><button id="empty">Cible vide</button><button id="cal">Recaler</button><button id="stop">Couper</button></div>
 <div class="row" id="simrow" hidden><button id="throw">Lancer une fléchette</button><button id="pull">Retirer les fléchettes</button></div>
-<div class="row" id="calrow" hidden><select id="lens" aria-label="Choix de la caméra" hidden></select><button id="calno">Quitter</button><button id="calok" class="go">C'est calé, cible vide</button></div>
+<select id="lens" aria-label="Choix de la caméra" hidden></select><div class="row" id="calrow" hidden><button id="calno">Quitter</button><button id="again">Chercher</button><button id="turn">Tourner</button><button id="calok" class="go">Valider</button></div>
 </section></main>
 <style>
 dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;width:min(440px,calc(100vw - 24px));padding:20px;max-height:92vh;overflow:auto}
@@ -136,7 +136,7 @@ function ui(){
   $('next').textContent=s.over>=0?'Rejouer':r.win?'Valider la victoire':G.names.length>1?'Suivant':'Volée suivante';
   $('undo').disabled=!G.cur.length&&!G.visits.length;$('miss').disabled=s.over>=0||(r.done&&sel<0);
   $('voice').textContent='Voix : '+(voice?'oui':'non');$('voice').setAttribute('aria-pressed',voice);
-  const on=!!src;$('camrow').hidden=on;$('live').hidden=!on||calib;$('simrow').hidden=!on||calib||src.kind!='sim';$('calrow').hidden=!calib;$('play').hidden=calib;
+  const on=!!src;$('camrow').hidden=on;$('live').hidden=!on||calib;$('simrow').hidden=!on||calib||src.kind!='sim';$('calrow').hidden=!calib;$('lens').hidden=!calib||src?.kind!='cam'||$('lens').length<2;$('play').hidden=calib;
   $('view').textContent=camView?'Voir la cible':'Voir la caméra';dirty=true}
 
 /* ---------- Géométrie : millimètres sur la cible <-> pixels ---------- */
@@ -175,10 +175,10 @@ function wires(c,P,col){c.strokeStyle=col;c.lineWidth=1.5;for(const r of[6.35,15
 
 /* ---------- Sources d'image : caméra ou simulation ---------- */
 let src=null,calib=false,camView=true,pts=null,H=null,Hi=null,dirty=true,stream=null,timer=0;
-function makeSim(){
+function makeSim(yaw=38,pitch=14,roll=0,dist=560){
   const w=960,h=720,el=document.createElement('canvas');el.width=w;el.height=h;const c=el.getContext('2d',{willReadFrequently:true});
   // caméra décalée de 38° sur le côté et 14° dessous
-  const f=.75*w,y=38*RAD,p=14*RAD,a=[Math.cos(y),0,Math.sin(y)],b=[Math.sin(p)*Math.sin(y),Math.cos(p),-Math.sin(p)*Math.cos(y)],t=[0,0,560];
+  const f=.75*w,y=yaw*RAD,p=pitch*RAD,a0=[Math.cos(y),0,Math.sin(y)],b0=[Math.sin(p)*Math.sin(y),Math.cos(p),-Math.sin(p)*Math.cos(y)],t=[0,0,dist],co=Math.cos(roll*RAD),si=Math.sin(roll*RAD),a=a0.map((v,i)=>v*co+b0[i]*si),b=a0.map((v,i)=>b0[i]*co-v*si);
   const HH=[f*a[0]+w/2*a[2],f*b[0]+w/2*b[2],w/2*t[2],f*a[1]+h/2*a[2],f*b[1]+h/2*b[2],h/2*t[2],a[2],b[2],t[2]].map(v=>v/t[2]);
   const pr=normalShift(HH,w,h),bg=document.createElement('canvas');bg.width=w;bg.height=h;const g=bg.getContext('2d');
   g.fillStyle='#6d5a46';g.fillRect(0,0,w,h);board(g,(x,y)=>mul(HH,x,y),1);
@@ -201,20 +201,103 @@ async function openCam(id){
     stream.getVideoTracks()[0].onended=()=>{close();msg('La caméra s’est arrêtée.')};
     src={kind:'cam',el:v,w:v.videoWidth,h:v.videoHeight};
     const cams=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='videoinput'),L=$('lens');
-    L.replaceChildren(...cams.map((d,i)=>new Option(d.label||`Caméra ${i+1}`,d.deviceId)));L.hidden=cams.length<2;L.value=stream.getVideoTracks()[0].getSettings().deviceId||'';
+    L.replaceChildren(...cams.map((d,i)=>new Option(d.label||`Caméra ${i+1}`,d.deviceId)));L.value=stream.getVideoTracks()[0].getSettings().deviceId||'';
     try{navigator.wakeLock?.request('screen').catch(()=>{})}catch{}
     startCal();
   }catch(e){stream=null;src=null;ui();
     msg(e.name=='NotFoundError'?'Aucune caméra trouvée. Tu peux marquer au doigt.':e.name=='NotReadableError'?'La caméra est utilisée par une autre application.':'Accès refusé. Autorise la caméra pour ce site dans les réglages du navigateur, puis réessaie.')}}
-function close(){clearInterval(timer);stream?.getTracks().forEach(t=>t.stop());stream=null;src=null;calib=false;ui();msg('')}
+function close(){clearInterval(timer);clearInterval(auto);stream?.getTracks().forEach(t=>t.stop());stream=null;src=null;calib=false;ui();msg('')}
 function startCal(){
   clearInterval(timer);calib=true;camView=true;const k=store.get('f501.cal');
-  pts=src.kind=='sim'?src.pts.map(p=>[...p]):k&&k.w==src.w&&k.h==src.h?k.pts:REF.map(([x,y])=>[src.w/2+x/170*Math.min(src.w,src.h)*.36,src.h/2+y/170*Math.min(src.w,src.h)*.36]);
-  setH();ui();msg('Glisse les 4 repères sur les fils, au bord extérieur du double. Le tracé doit épouser la cible.')}
+  pts=src.kind=='cam'&&k&&k.w==src.w&&k.h==src.h?k.pts:REF.map(([x,y])=>[src.w/2+x/170*Math.min(src.w,src.h)*.36,src.h/2+y/170*Math.min(src.w,src.h)*.36]);
+  setH();ui();seek()}
 function setH(){H=homography(pts);Hi=H&&inv(H);dirty=true}
 function endCal(){
   if(!H)return msg('Repères impossibles : replace-les.');
-  calib=false;if(src.kind=='cam')store.set('f501.cal',{w:src.w,h:src.h,pts});initDet();timer=setInterval(tick,100);ui()}
+  clearInterval(auto);calib=false;if(src.kind=='cam')store.set('f501.cal',{w:src.w,h:src.h,pts});initDet();timer=setInterval(tick,100);ui()}
+
+/* ---------- Calage automatique : anneau rouge/vert -> ellipse -> centre -> rotation -> affinage ---------- */
+const m3=(A,B)=>A.map((_,i)=>{const r=i/3|0,c=i%3;return A[r*3]*B[c]+A[r*3+1]*B[c+3]+A[r*3+2]*B[c+6]});
+function solve(M){const n=M.length;for(let c=0;c<n;c++){let p=c;for(let r=c;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;[M[c],M[p]]=[M[p],M[c]];if(Math.abs(M[c][c])<1e-14)return null;
+  for(let r=0;r<n;r++)if(r!=c){const k=M[r][c]/M[c][c];for(let j=c;j<=n;j++)M[r][j]-=k*M[c][j]}}return M.map((r,i)=>r[n]/r[i])}
+function ellipse(P){ // moindres carrés, en écartant les points aberrants ; rend [cx,cy, racine de la matrice de forme]
+  let ox=0,oy=0;for(const p of P){ox+=p[0]/P.length;oy+=p[1]/P.length}let k=0;for(const p of P)k+=Math.hypot(p[0]-ox,p[1]-oy)/P.length;
+  let Q=P.map(p=>[(p[0]-ox)/k,(p[1]-oy)/k]),out=null;const all=Q;
+  for(let it=0;it<7;it++){const N=Array.from({length:5},()=>Array(6).fill(0));for(const[x,y]of Q){const f=[x*x,x*y,y*y,x,y];for(let i=0;i<5;i++){for(let j=0;j<5;j++)N[i][j]+=f[i]*f[j];N[i][5]+=f[i]}}
+    const z=solve(N);if(!z)return null;const[A,B,C,E,F]=z,dt=4*A*C-B*B;if(!(dt>0&&A>0))return null;const x0=(B*F-2*C*E)/dt,y0=(B*E-2*A*F)/dt,g=1+A*x0*x0+B*x0*y0+C*y0*y0;if(!(g>0))return null;
+    const a=A/g,b=B/2/g,c=C/g,q=(x,y)=>Math.abs(Math.sqrt(a*(x-x0)**2+2*b*(x-x0)*(y-y0)+c*(y-y0)**2)-1);
+    const D0=a*c-b*b,p=c/D0,m=-b/D0,n=a/D0,sd=Math.sqrt(p*n-m*m),t=Math.sqrt(p+n+2*sd);
+    const e=all.map(v=>q(...v)),md=[...e].sort((u,v)=>u-v)[e.length>>1];Q=all.filter((_,i)=>e[i]<Math.max(.012,md*2.2));
+    out={c:[x0*k+ox,y0*k+oy],M:[(p+sd)/t*k,m/t*k,m/t*k,(n+sd)/t*k],fit:Q.length/all.length,ratio:Math.sqrt(sd*2/(p+n))};if(Q.length<all.length*.35)return null}
+  return out}
+const SAMP=[];for(let i=0;i<20;i++)for(const o of[-8.4,-6,-2.5,2.5,6,8.4]){const s=i%2?-1:1,a=i*18+o; // s=1 : secteur noir, anneaux rouges
+  for(const[R,t,w]of[[96.5,0,1],[98.3,0,1],[99.8,1,1],[103,1,1],[106.2,1,1],[107.8,0,1],[109.5,0,1],[159.5,0,1],[161.2,0,1.5],[162.8,1,1.5],[166,1,1.5],[169.2,1,1.5],[170.8,0,1.5],[172.5,0,1.5]])SAMP.push([...polar(R,a),t?s:0,0,w,i]);
+  for(const R of[45,70,88,118,135,152])SAMP.push([...polar(R,a),2,s,1,i])}
+for(let i=0;i<12;i++){SAMP.push([...polar(11,i*30),-1,0,2,0],[...polar(19.5,i*30),0,0,2,0]);if(i%2)SAMP.push([...polar(3,i*30),1,0,2,0])}
+const TRY=[];for(const thr of[.2,.12,.3])for(const g of[1,.86,1.16])TRY.push([g,thr]); // réglages de couleur essayés selon l'éclairage
+function feats(el,x,y,w,h,W,HH,[gain,thr]){ // C : rouge positif, vert négatif ; L : clarté
+  const c=document.createElement('canvas');c.width=W;c.height=HH;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(el,x,y,w,h,0,0,W,HH);const p=g.getImageData(0,0,W,HH).data,N=W*HH,C=new Float32Array(N),L=new Float32Array(N);
+  for(let i=0,j=0;i<N;i++,j+=4){const r=p[j]*gain,v=p[j+1],b=p[j+2],mx=Math.max(r,v,b);L[i]=mx;
+    const red=(r-Math.max(v,b))/(mx+25),grn=(v-r)/(mx+25)-Math.max(0,b-v)/(mx+25);C[i]=red>thr?Math.min(1,(red-thr*.7)*3):grn>.08?-Math.min(1,(grn-.03)*3.2):0}
+  return{C,L,W,H:HH}}
+function match(F,M){ // accord entre l'image et le modèle de cible, de 0 à 1 environ
+  const{C,L,W,H:h}=F,sec=new Float32Array(40);let a=0,full=0;
+  for(const[x,y,t,s,k,i]of SAMP){const q=mul(M,x,y),X=Math.floor(q[0]),Y=Math.floor(q[1]);let c=0,l=0;
+    if(X>=0&&Y>=0&&X<W-1&&Y<h-1){const u=q[0]-X,v=q[1]-Y,j=Y*W+X,g=B=>(B[j]*(1-u)+B[j+1]*u)*(1-v)+(B[j+W]*(1-u)+B[j+W+1]*u)*v;c=g(C);l=t==2?g(L):0}else if(t){full+=t==2?0:k;continue}
+    if(t==2){sec[i]+=l;sec[i+20]++}else{a+=t?k*c*t:-k*Math.abs(c)*.8;if(t)full+=k}}
+  let e=0;for(let i=0;i<20;i++){const n=(i+1)%20,d=sec[i]/(sec[i+20]||1)-sec[n]/(sec[n+20]||1);e+=Math.max(-1,Math.min(1,(i%2?1:-1)*d/35))/20}
+  return a/full*.65+e*.35}
+function verify(F,M){ // part des 40 cases de double et de triple dont la couleur est la bonne
+  let ok=0;for(let i=0;i<20;i++)for(const R of[103,166]){let c=0;for(const o of[-6,-3,0,3,6])for(const d of[-1.5,1.5]){const q=mul(M,...polar(R+d,i*18+o)),X=Math.round(q[0]),Y=Math.round(q[1]);if(X>=0&&Y>=0&&X<F.W&&Y<F.H)c+=F.C[Y*F.W+X]}if(c*(i%2?-1:1)>1)ok++}return ok/40}
+function autoCal(el,sw,sh,tries=TRY){
+  let top=null;for(const t of tries){const f=calOnce(el,sw,sh,t);if(f&&(!top||f.v>top.v))top=f;if(top?.v>=.92)break}return top?.v>=.85?top:null}
+function calOnce(el,sw,sh,gain){
+  let best=null;const k=Math.min(1,800/Math.max(sw,sh)),W=Math.round(sw*k),h=Math.round(sh*k);
+  {
+    const F=feats(el,0,0,sw,sh,W,h,gain),N=W*h,seen=new Uint8Array(N),comps=[];
+    for(let s=0;s<N;s++){if(seen[s]||Math.abs(F.C[s])<.12)continue;const px=[s];seen[s]=1;let x0=W,y0=h,x1=0,y1=0,red=0;
+      for(let q=0;q<px.length;q++){const i=px[q],x=i%W,y=i/W|0;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(F.C[i]>0)red++;
+        for(let v=-2;v<=2;v++)for(let u=-2;u<=2;u++){const X=x+u,Y=y+v,j=Y*W+X;if(X>=0&&Y>=0&&X<W&&Y<h&&!seen[j]&&Math.abs(F.C[j])>=.12){seen[j]=1;px.push(j)}}}
+      const f=red/px.length;if(px.length>90&&x1-x0>40&&y1-y0>40&&f>.12&&f<.92)comps.push({px,x0,y0,x1,y1})}
+    comps.sort((a,b)=>(b.x1-b.x0)*(b.y1-b.y0)-(a.x1-a.x0)*(a.y1-a.y0));
+    for(const c of comps.slice(0,5)){
+      const cx=(c.x0+c.x1)/2,cy=(c.y0+c.y1)/2,ray=[];for(const i of c.px){const x=i%W-cx,y=(i/W|0)-cy,a=Math.floor((Math.atan2(y,x)/Math.PI+1)*90)%180,d=Math.hypot(x,y);if(!ray[a]||d>ray[a][2])ray[a]=[x+cx,y+cy,d]}
+      const P=ray.filter(Boolean);if(P.length<90)continue;const E=ellipse(P);if(!E)continue;
+      // l'anneau trouvé peut être le double (170) ou le triple (107) si le double est coupé en morceaux
+      for(const rad of[170,107]){const Mi=(()=>{const[a,b,d,e]=E.M,D0=a*e-b*d;return[e/D0,-b/D0,-d/D0,a/D0]})(),lim=.13*170/rad;
+        let bx=0,by=0,n=0;const R=Math.hypot(E.M[0],E.M[1])*.5+4,X0=Math.max(0,E.c[0]-R|0),X1=Math.min(W,E.c[0]+R|0),Y0=Math.max(0,E.c[1]-R|0),Y1=Math.min(h,E.c[1]+R|0),pts0=[];
+        for(let y=Y0;y<Y1;y++)for(let x=X0;x<X1;x++)if(Math.abs(F.C[y*W+x])>.12){const u=x-E.c[0],v=y-E.c[1],p=Mi[0]*u+Mi[1]*v,q=Mi[2]*u+Mi[3]*v;if(Math.hypot(p,q)<lim*2.4)pts0.push([p,q])}
+        const med=j=>pts0.map(p=>p[j]).sort((a,b)=>a-b)[pts0.length>>1]||0,cands=[[0,0]];if(pts0.length>4)cands.push([med(0),med(1)]);
+        for(const[p,q]of cands){const s=Math.min(.6,Math.hypot(p,q)),dx=s?p/Math.hypot(p,q):1,dy=s?q/Math.hypot(p,q):0,g=1/Math.sqrt(1-s*s),
+          B=[1+(g-1)*dx*dx,(g-1)*dx*dy,g*s*dx,(g-1)*dx*dy,1+(g-1)*dy*dy,g*s*dy,g*s*dx,g*s*dy,g],A=m3([E.M[0],E.M[1],E.c[0],E.M[2],E.M[3],E.c[1],0,0,1],B);
+          for(let t=-18;t<18;t+=2){const co=Math.cos(t*RAD)/rad,si=Math.sin(t*RAD)/rad,H0=m3(A,[co,-si,0,si,co,0,0,0,1]),v=match(F,H0);if(!best||v>best.v)best={v,H:H0,gain}}}}}}
+  if(!best||best.v<.08)return null;
+  // affinage à pleine résolution sur la cible seule, en déplaçant les 4 repères
+  let Q=REF.map(p=>mul(best.H,...p).map(v=>v/k));const box=[1e9,1e9,-1e9,-1e9];for(let i=0;i<36;i++){const[x,y]=mul(best.H,...polar(195,i*10)).map(v=>v/k);box[0]=Math.min(box[0],x);box[1]=Math.min(box[1],y);box[2]=Math.max(box[2],x);box[3]=Math.max(box[3],y)}
+  const bx=Math.max(0,box[0]),by=Math.max(0,box[1]),bw=Math.min(sw,box[2])-bx,bh=Math.min(sh,box[3])-by;if(!(bw>30&&bh>30))return null;
+  const z=Math.min(2,700/Math.max(bw,bh)),F=feats(el,bx,by,bw,bh,Math.round(bw*z),Math.round(bh*z),best.gain);
+  let p=Q.map(([x,y])=>[(x-bx)*z,(y-by)*z]).flat(),ev=p=>{const M=homography([0,2,4,6].map(i=>[p[i],p[i+1]]));return M?match(F,M):-1},v=ev(p);
+  const mv=[];for(let i=0;i<8;i++){const d=Array(8).fill(0);d[i]=1;mv.push(d)}mv.push([1,0,1,0,1,0,1,0],[0,1,0,1,0,1,0,1],...[0,1].map(()=>null));
+  for(let st=8;st>.12;st/=1.8)for(let n=0,ok=1;ok&&n<14;n++){ok=0;
+    const cx=(p[0]+p[2]+p[4]+p[6])/4,cy=(p[1]+p[3]+p[5]+p[7])/4,m=Math.hypot(p[0]-cx,p[1]-cy);mv[10]=p.map((q,i)=>(q-(i%2?cy:cx))/m);mv[11]=p.map((_,i)=>i%2?(p[i-1]-cx)/m:-(p[i+1]-cy)/m);
+    for(const d of mv)for(const s of[st,-st]){const q=p.map((x,i)=>x+d[i]*s),e=ev(q);if(e>v+1e-5){p=q;v=e;ok=1;break}}}
+  if(v<.15)return null;
+  const good=verify(F,homography([0,2,4,6].map(i=>[p[i],p[i+1]])));let M=homography([0,2,4,6].map(i=>[p[i]/z+bx,p[i+1]/z+by]));
+  // les couleurs se répètent tous les 36° : on garde l'orientation où le 20 est le plus haut
+  let up=9,out=null;for(let j=0;j<10;j++){const q=spin(M,j*36),e=Math.abs(roll(q,sw,sh));if(e<up){up=e;out=q}}
+  return{pts:REF.map(q=>mul(out,...q)),v:good}}
+function roll(H,w,h){ // inclinaison du 20 par rapport à la verticale, appareil supposé de niveau (perspective comprise)
+  const f=.75*Math.max(w,h),g=Math.sign(H[8]),k=j=>[(H[j]-w/2*H[6+j])/f*g,(H[3+j]-h/2*H[6+j])/f*g,H[6+j]*g],b=k(1);return Math.atan2(-b[0]/Math.hypot(...b),b[1]/Math.hypot(...b))}
+const spin=(M,d)=>{const c=Math.cos(d*RAD),s=Math.sin(d*RAD);return m3(M,[c,-s,0,s,c,0,0,0,1])};
+let auto=0;
+function seek(){ // cherche sur plusieurs images tant que l'utilisateur n'a pas pris la main
+  clearInterval(auto);let n=0,top=null;msg('Recherche de la cible…');
+  const go=()=>{if(!calib||!src)return clearInterval(auto);if(drag)return;if(src.kind=='cam'&&(src.el.readyState<2||document.hidden))return;
+    if(src.kind=='sim')src.draw();let f=calOnce(src.el,src.w,src.h,TRY[n++%9]);if(f&&(!top||f.v>top.v))top=f;f=top?.v>=.92||n%9==0&&top?.v>=.85?top:null;
+    if(f){clearInterval(auto);pts=f.pts;setH();msg('Cible trouvée. Vérifie que la pastille 20 est sur le 20 (sinon « Tourner »), puis valide, cible vide.')}
+    else if(n>8)msg('Cible pas encore trouvée. Cadre-la en entier, bien éclairée, ou place les 4 repères à la main.');
+    if(n>40)clearInterval(auto)};
+  auto=setInterval(go,350);setTimeout(go,60)}
 
 /* ---------- Détection : comparaison avec la dernière image stable ---------- */
 const D={};
@@ -295,6 +378,7 @@ function draw(){
   V=layout();const w=cv.width,h=cv.height,P=(x,y)=>{const q=V.cam?mul(H,x,y):[x,y];return[q[0]*V.k+V.ox,q[1]*V.k+V.oy]},dpr=w/cv.clientWidth;
   cx.fillStyle='#0d0a08';cx.fillRect(0,0,w,h);
   if(V.cam){if(src.kind=='sim')src.draw();cx.drawImage(src.el,V.ox,V.oy,src.w*V.k,src.h*V.k);wires(cx,P,calib?'#fff':'#ffffff55')}else board(cx,P,dpr);
+  if(calib){const[X,Y]=P(...polar(135,0));cx.fillStyle='#fff';cx.beginPath();cx.arc(X,Y,14*dpr,0,7);cx.fill();cx.fillStyle='#17130f';cx.font=`700 ${16*dpr}px Barlow,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText('20',X,Y+dpr)}
   if(calib)pts.forEach(([x,y],i)=>{const X=x*V.k+V.ox,Y=y*V.k+V.oy;cx.strokeStyle='#d3232f';cx.lineWidth=3*dpr;cx.beginPath();cx.arc(X,Y,13*dpr,0,7);cx.stroke();cx.fillStyle='#d3232f';cx.beginPath();cx.arc(X,Y,2.5*dpr,0,7);cx.fill();
     cx.font=`600 ${15*dpr}px Barlow,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';const ty=Y+(i==2?28:-28)*dpr,m=cx.measureText(TAG[i]).width+12*dpr;cx.fillRect(X-m/2,ty-11*dpr,m,22*dpr);cx.fillStyle='#fff';cx.fillText(TAG[i],X,ty)});
   else G.cur.forEach((d,i)=>{if(d.x==null)return;const[X,Y]=P(d.x,d.y);cx.beginPath();cx.arc(X,Y,9*dpr,0,7);cx.fillStyle=i==sel?'#fff':'#ffd9dc';cx.fill();cx.strokeStyle='#17130f';cx.lineWidth=2*dpr;cx.stroke();cx.fillStyle='#17130f';cx.font=`700 ${13*dpr}px Barlow,sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(i+1,X,Y+dpr)});
@@ -304,7 +388,7 @@ function draw(){
     cx.beginPath();cx.moveTo(lx+s/2-9*dpr,ly+s/2);cx.lineTo(lx+s/2+9*dpr,ly+s/2);cx.moveTo(lx+s/2,ly+s/2-9*dpr);cx.lineTo(lx+s/2,ly+s/2+9*dpr);cx.strokeStyle='#d3232f';cx.stroke();
     if(!calib){const t=name(scoreAt(...toMM(X,Y)));cx.fillStyle='#d3232f';cx.fillRect(lx,ly-34*dpr,s,34*dpr);cx.fillStyle='#fff';cx.font=`700 ${24*dpr}px "Barlow Condensed",sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,lx+s/2,ly-16*dpr)}}}
 const at=e=>{const r=cv.getBoundingClientRect(),k=cv.width/r.width;return[(e.clientX-r.left)*k,(e.clientY-r.top)*k]};
-cv.onpointerdown=e=>{if(!V)return;const[x,y]=at(e);try{cv.setPointerCapture(e.pointerId)}catch{}
+cv.onpointerdown=e=>{if(!V)return;const[x,y]=at(e);if(calib)clearInterval(auto);try{cv.setPointerCapture(e.pointerId)}catch{}
   if(calib){let b=0,m=1e9;pts.forEach((p,i)=>{const d=Math.hypot(p[0]*V.k+V.ox-x,p[1]*V.k+V.oy-y);if(d<m){m=d;b=i}});drag={i:b,dx:pts[b][0]*V.k+V.ox-x,dy:pts[b][1]*V.k+V.oy-y,x:pts[b][0]*V.k+V.ox,y:pts[b][1]*V.k+V.oy}}
   else{const s=derive();if(s.over>=0||(s.cur.done&&sel<0))return;drag={x,y}}dirty=true};
 cv.onpointermove=e=>{if(!drag)return;const[x,y]=at(e);
@@ -317,15 +401,15 @@ $('undo').onclick=undo;$('miss').onclick=()=>add({n:0,m:1});
 $('next').onclick=()=>{if(derive().over>=0){G=fresh(G.names,G.start,G.legs,G.dout);changed()}else next()};
 $('voice').onclick=()=>{voice=!voice;store.set('f501.voice',voice);if(voice)say('Voix activée');ui()};
 $('cam').onclick=()=>openCam();$('lens').onchange=e=>openCam(e.target.value);
-$('demo').onclick=()=>{src=makeSim();$('lens').hidden=true;startCal();endCal();msg('Simulation : la vraie détection lit une cible virtuelle.')};
-$('cal').onclick=startCal;$('calok').onclick=endCal;$('calno').onclick=close;$('stop').onclick=close;
+$('demo').onclick=()=>{src=makeSim();startCal()};
+$('cal').onclick=startCal;$('calok').onclick=endCal;$('again').onclick=seek;$('turn').onclick=()=>{clearInterval(auto);if(H){pts=REF.map(q=>mul(spin(H,36),...q));setH()}};$('calno').onclick=close;$('stop').onclick=close;
 $('view').onclick=()=>{camView=!camView;ui()};$('empty').onclick=()=>{setEmpty();msg('Cible vide enregistrée.')};
 $('throw').onclick=()=>{if(src.darts.length<3)src.toss();else msg('Trois fléchettes : retire-les d’abord.');dirty=true};$('pull').onclick=()=>{src.darts=[];dirty=true};
 $('new').onclick=()=>{$('names').value=G.names.join(', ');$('start').value=G.start;$('legs').value=G.legs;$('dout').checked=G.dout;$('sens').value=T;$('dlg').returnValue='';$('dlg').showModal()};
 $('sens').onchange=e=>{T=+e.target.value;store.set('f501.sens',T)};
 $('dlg').onclose=()=>{if($('dlg').returnValue!='ok')return;const n=$('names').value.split(',').map(s=>s.trim().slice(0,16)).filter(Boolean).slice(0,6);G=fresh(n.length?n:['Joueur 1'],+$('start').value,+$('legs').value,$('dout').checked);sel=-1;changed()};
 document.fonts?.ready.then(()=>dirty=true);
-window.flechettes={get src(){return src},get G(){return G},set G(v){G=v;changed()},finish,scoreAt,derive,D};
+window.flechettes={autoCal,makeSim,homography,wires,mul,get src(){return src},get G(){return G},set G(v){G=v;changed()},finish,scoreAt,derive,D};
 msg('Touche la cible pour marquer, ou active la caméra.');ui();draw();
 }
 </script></body></html>
